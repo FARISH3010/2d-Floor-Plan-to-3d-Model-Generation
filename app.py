@@ -51,6 +51,24 @@ COLOR_TEXT_PRIMARY = "#F3F4F6"# High Contrast Text
 COLOR_TEXT_MUTED = "#9CA3AF"  # Secondary Text
 COLOR_TEXT_DIM = "#6B7280"    # Metadata / Captions
 
+# ---------------------------------------------------------------------------
+# ANIMATION SYSTEM — set False to disable all tweens on low-end machines
+# ---------------------------------------------------------------------------
+ANIMATIONS_ENABLED = True
+
+def _hex_to_rgb(hex_color):
+    """Convert #RRGGBB to (r, g, b) int tuple."""
+    h = hex_color.lstrip('#')
+    return tuple(int(h[i:i+2], 16) for i in (0, 2, 4))
+
+def _rgb_to_hex(r, g, b):
+    """Convert (r, g, b) floats/ints to #RRGGBB string."""
+    return f'#{int(r):02x}{int(g):02x}{int(b):02x}'
+
+def _ease_out_cubic(t):
+    """Cubic ease-out: fast start, smooth deceleration. t in [0, 1]."""
+    return 1 - (1 - t) ** 3
+
 # CustomTkinter Global Configuration
 ctk.set_appearance_mode("Dark")
 ctk.set_default_color_theme("blue")
@@ -74,6 +92,11 @@ class TextureAutomatorApp(ctk.CTk):
         self.current_elev = 35
         self.current_azim = -45
         self.current_wireframe = False
+
+        # Animation state
+        self._progress_current = 0.0
+        self._progress_pulse_active = False
+        self._dot_pulse_active = False
 
         # Texture Preset Definitions
         self.textures = [
@@ -186,6 +209,286 @@ class TextureAutomatorApp(ctk.CTk):
 
         self._build_ui()
         self.log("Rhino Studio Workspace initialized.")
+
+    # -----------------------------------------------------------------------
+    # ANIMATION ENGINE  (all non-blocking — uses .after() loops only)
+    # -----------------------------------------------------------------------
+
+    def _animate_color(self, widget, start_hex, end_hex, duration_ms,
+                       attr='text_color', step=0, total_steps=None, _id_holder=None):
+        """Smoothly interpolate a CTk widget colour attribute from start_hex to end_hex."""
+        if not ANIMATIONS_ENABLED:
+            try:
+                widget.configure(**{attr: end_hex})
+            except Exception:
+                pass
+            return
+        if total_steps is None:
+            total_steps = max(1, duration_ms // 16)   # ~60 fps
+        if _id_holder is None:
+            _id_holder = [None]
+        if step > total_steps:
+            try:
+                widget.configure(**{attr: end_hex})
+            except Exception:
+                pass
+            return
+        t = _ease_out_cubic(step / total_steps)
+        sr, sg, sb = _hex_to_rgb(start_hex)
+        er, eg, eb = _hex_to_rgb(end_hex)
+        color = _rgb_to_hex(
+            sr + (er - sr) * t,
+            sg + (eg - sg) * t,
+            sb + (eb - sb) * t
+        )
+        try:
+            widget.configure(**{attr: color})
+        except Exception:
+            pass
+        delay = max(1, duration_ms // total_steps)
+        _id_holder[0] = self.after(delay, lambda: self._animate_color(
+            widget, start_hex, end_hex, duration_ms, attr,
+            step + 1, total_steps, _id_holder
+        ))
+
+    def _animate_progress(self, target_value, duration_ms=300):
+        """Ease the CTkProgressBar fill to target_value over duration_ms."""
+        if not ANIMATIONS_ENABLED:
+            self.progress_bar.set(target_value)
+            self._progress_current = target_value
+            return
+        start_value = self._progress_current
+        total_steps = max(1, duration_ms // 16)
+        delay = max(1, duration_ms // total_steps)
+
+        def _step(s):
+            if s > total_steps:
+                self.progress_bar.set(target_value)
+                self._progress_current = target_value
+                return
+            t = _ease_out_cubic(s / total_steps)
+            self.progress_bar.set(start_value + (target_value - start_value) * t)
+            self.after(delay, lambda: _step(s + 1))
+
+        _step(0)
+
+    def _start_progress_pulse(self):
+        """Cycle the progress bar colour to create a shimmer while the pipeline runs."""
+        if not ANIMATIONS_ENABLED:
+            return
+        self._progress_pulse_active = True
+        colors = [COLOR_ACCENT, "#6366F1", COLOR_ACCENT_HOVER, "#6366F1", COLOR_ACCENT]
+        idx = [0]
+
+        def _pulse():
+            if not self._progress_pulse_active:
+                self.progress_bar.configure(progress_color=COLOR_ACCENT)
+                return
+            self.progress_bar.configure(progress_color=colors[idx[0] % len(colors)])
+            idx[0] += 1
+            self.after(220, _pulse)
+
+        _pulse()
+
+    def _stop_progress_pulse(self):
+        """Stop the progress bar shimmer and restore solid accent colour."""
+        self._progress_pulse_active = False
+        self.progress_bar.configure(progress_color=COLOR_ACCENT)
+
+    def _pulse_status_dot(self):
+        """Alternately dim/brighten the status dot label while the pipeline is busy."""
+        if not ANIMATIONS_ENABLED:
+            return
+        self._dot_pulse_active = True
+        bright = COLOR_WARNING
+        dim = "#7C5200"
+        states = [bright, dim]
+        idx = [0]
+
+        def _tick():
+            if not self._dot_pulse_active:
+                return
+            self.lbl_status_dot.configure(text_color=states[idx[0] % 2])
+            idx[0] += 1
+            self.after(400, _tick)
+
+        _tick()
+
+    def _stop_status_dot_pulse(self):
+        """Cancel the pulsing loop on the status dot."""
+        self._dot_pulse_active = False
+
+    def _flash_status_dot(self, final_color, final_text,
+                          flash_color="#FFFFFF", flashes=2, interval_ms=80):
+        """Quick white-flash then settle to final_color/final_text on the status dot."""
+        if not ANIMATIONS_ENABLED:
+            self.lbl_status_dot.configure(text=final_text, text_color=final_color)
+            return
+        count = [0]
+        max_count = flashes * 2
+
+        def _tick():
+            if count[0] >= max_count:
+                self.lbl_status_dot.configure(text=final_text, text_color=final_color)
+                return
+            color = flash_color if count[0] % 2 == 0 else final_color
+            self.lbl_status_dot.configure(text_color=color)
+            count[0] += 1
+            self.after(interval_ms, _tick)
+
+        self.lbl_status_dot.configure(text=final_text)
+        _tick()
+
+    def _animate_drawer(self, opening):
+        """Slide the log drawer open (height 0 → 110) or closed (110 → 0)."""
+        if not ANIMATIONS_ENABLED:
+            if opening:
+                self.drawer_frame.pack(fill="x", side="bottom")
+            else:
+                self.drawer_frame.pack_forget()
+            return
+
+        target_h = 110 if opening else 0
+        start_h  = 0   if opening else 110
+        duration_ms = 250
+        total_steps = max(1, duration_ms // 16)
+        delay = max(1, duration_ms // total_steps)
+
+        if opening:
+            self.drawer_frame.pack(fill="x", side="bottom")
+            self.drawer_frame.configure(height=1)
+
+        def _step(s):
+            if s > total_steps:
+                if not opening:
+                    self.drawer_frame.pack_forget()
+                else:
+                    self.drawer_frame.configure(height=target_h)
+                return
+            t = _ease_out_cubic(s / total_steps)
+            h = max(1, int(start_h + (target_h - start_h) * t))
+            self.drawer_frame.configure(height=h)
+            self.after(delay, lambda: _step(s + 1))
+
+        _step(0)
+
+    def _pulse_drop_zone(self, zone_widget, success=False):
+        """Brief highlight pulse on the drop-zone border/background."""
+        if not ANIMATIONS_ENABLED:
+            return
+        accent    = COLOR_SUCCESS if success else COLOR_ACCENT
+        base_bg   = "#111318"
+        accent_bg = "#0A1F14" if success else "#1A1B35"
+        steps = 6
+
+        def _in(s):
+            if s > steps:
+                _out(0)
+                return
+            zone_widget.configure(border_color=accent, fg_color=accent_bg)
+            self.after(40, lambda: _in(s + 1))
+
+        def _out(s):
+            if s > steps:
+                zone_widget.configure(border_color="#333745", fg_color=base_bg)
+                return
+            mid = accent_bg if s < steps // 2 else base_bg
+            zone_widget.configure(fg_color=mid)
+            self.after(40, lambda: _out(s + 1))
+
+        _in(0)
+
+    def _animate_slider_set(self, slider_widget, entry_widget, target_value, duration_ms=200):
+        """Smoothly tween a slider to target_value and sync the paired entry box."""
+        if not ANIMATIONS_ENABLED:
+            slider_widget.set(target_value)
+            entry_widget.delete(0, "end")
+            entry_widget.insert(0, f"{target_value:.2f}")
+            return
+        start_value = slider_widget.get()
+        total_steps = max(1, duration_ms // 16)
+        delay = max(1, duration_ms // total_steps)
+
+        def _step(s):
+            if s > total_steps:
+                slider_widget.set(target_value)
+                entry_widget.delete(0, "end")
+                entry_widget.insert(0, f"{target_value:.2f}")
+                return
+            t = _ease_out_cubic(s / total_steps)
+            v = start_value + (target_value - start_value) * t
+            slider_widget.set(v)
+            entry_widget.delete(0, "end")
+            entry_widget.insert(0, f"{v:.2f}")
+            self.after(delay, lambda: _step(s + 1))
+
+        _step(0)
+
+    def _add_hover_animation(self, button, normal_color, hover_color, duration_ms=150):
+        """Wire smooth fg_color tween on hover enter/leave for a CTkButton."""
+        if not ANIMATIONS_ENABLED:
+            return
+
+        def on_enter(_e):
+            self._animate_color(button, normal_color, hover_color, duration_ms, attr="fg_color")
+
+        def on_leave(_e):
+            self._animate_color(button, hover_color, normal_color, duration_ms, attr="fg_color")
+
+        button.bind("<Enter>", on_enter)
+        button.bind("<Leave>", on_leave)
+
+    def _show_generation_success_overlay(self):
+        """Fade-in / fade-out checkmark canvas overlay on the 3D viewport."""
+        if not ANIMATIONS_ENABLED:
+            return
+        try:
+            vc = self.viewport_container
+            w = vc.winfo_width() or 460
+            h = vc.winfo_height() or 320
+            overlay = tk.Canvas(vc, width=w, height=h, bg="#060709",
+                                highlightthickness=0)
+            overlay.place(x=0, y=0, relwidth=1, relheight=1)
+
+            cx, cy, r = w // 2, h // 2, 52
+            overlay.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                fill="#064E3B", outline=COLOR_SUCCESS, width=3,
+                                tags="circle")
+            overlay.create_text(cx, cy, text="✓",
+                                font=("Segoe UI", 38, "bold"),
+                                fill=COLOR_SUCCESS, tags="check")
+
+            # alpha ramp: fade in → hold → fade out
+            alphas = (list(range(0, 256, 28)) + [255] * 6
+                      + list(range(255, -1, -28)))
+            idx = [0]
+            sr, sg, sb = _hex_to_rgb(COLOR_SUCCESS)
+            br, bg_c, bb = _hex_to_rgb("#060709")
+
+            def _tick():
+                if idx[0] >= len(alphas):
+                    try:
+                        overlay.destroy()
+                    except Exception:
+                        pass
+                    return
+                a = alphas[idx[0]] / 255
+                c = _rgb_to_hex(
+                    sr * a + br * (1 - a),
+                    sg * a + bg_c * (1 - a),
+                    sb * a + bb * (1 - a)
+                )
+                try:
+                    overlay.itemconfig("check", fill=c)
+                    overlay.itemconfig("circle", outline=c)
+                except Exception:
+                    pass
+                idx[0] += 1
+                self.after(35, _tick)
+
+            _tick()
+        except Exception:
+            pass
 
     def _build_ui(self):
         # -------------------------------------------------------------------
@@ -452,6 +755,7 @@ class TextureAutomatorApp(ctk.CTk):
         )
         drop_zone = ctk.CTkFrame(self.sec_floor, corner_radius=6, fg_color="#111318", border_width=1, border_color=COLOR_BORDER_LIGHT)
         drop_zone.pack(fill="x", padx=10, pady=(4, 6))
+        self.drop_zone_frame = drop_zone  # stored for animation
 
         lbl_drop = ctk.CTkLabel(
             drop_zone,
@@ -462,6 +766,9 @@ class TextureAutomatorApp(ctk.CTk):
         lbl_drop.pack(pady=12)
         drop_zone.bind("<Button-1>", lambda e: self._select_image())
         lbl_drop.bind("<Button-1>", lambda e: self._select_image())
+        # Hover pulse animations on drop zone
+        drop_zone.bind("<Enter>", lambda e: self._pulse_drop_zone(self.drop_zone_frame, success=False))
+        lbl_drop.bind("<Enter>", lambda e: self._pulse_drop_zone(self.drop_zone_frame, success=False))
 
         self.lbl_file_details = ctk.CTkLabel(
             self.sec_floor,
@@ -610,6 +917,7 @@ class TextureAutomatorApp(ctk.CTk):
             state="disabled"
         )
         self.btn_generate.pack(fill="x", padx=10, pady=(6, 8))
+        self._add_hover_animation(self.btn_generate, COLOR_ACCENT, COLOR_ACCENT_HOVER)
 
         # 06  EXPORT
         self.sec_exp = self._create_workflow_section(
@@ -760,11 +1068,11 @@ class TextureAutomatorApp(ctk.CTk):
 
     def _toggle_console_drawer(self):
         if self.console_visible:
-            self.drawer_frame.pack_forget()
+            self._animate_drawer(opening=False)
             self.console_visible = False
             self.btn_log_toggle.configure(text="Console")
         else:
-            self.drawer_frame.pack(fill="x", side="bottom")
+            self._animate_drawer(opening=True)
             self.console_visible = True
             self.btn_log_toggle.configure(text="Hide Log")
 
@@ -915,6 +1223,9 @@ class TextureAutomatorApp(ctk.CTk):
             )
             self.btn_generate.configure(state="normal")
             self.log(f"Loaded floorplan image: '{filename}'")
+            # Pulse the drop zone green to confirm successful upload
+            if hasattr(self, 'drop_zone_frame'):
+                self._pulse_drop_zone(self.drop_zone_frame, success=True)
 
     def _select_texture(self, key):
         self.selected_texture_key = key
@@ -1040,8 +1351,10 @@ class TextureAutomatorApp(ctk.CTk):
             return
 
         self.btn_generate.configure(state="disabled")
-        self.progress_bar.set(0.1)
-        self.lbl_status_dot.configure(text="● Processing...", text_color=COLOR_WARNING)
+        self._animate_progress(0.1, 200)
+        self.lbl_status_dot.configure(text="● Processing...")
+        self._pulse_status_dot()
+        self._start_progress_pulse()
         self.lbl_pipeline_status.configure(text="Pipeline: Running RoboFlow AI Detection...", text_color=COLOR_TEXT_PRIMARY)
 
         threading.Thread(target=self._run_pipeline_thread, daemon=True).start()
@@ -1051,7 +1364,7 @@ class TextureAutomatorApp(ctk.CTk):
             self.log("Starting pipeline execution thread...")
             from inference_sdk import InferenceHTTPClient
 
-            self.progress_bar.set(0.25)
+            self._animate_progress(0.25, 250)
             self.log("Invoking RoboFlow API for wall/door/window detection...")
 
             client = InferenceHTTPClient(
@@ -1065,7 +1378,7 @@ class TextureAutomatorApp(ctk.CTk):
             self.log(f"RoboFlow detection completed. Extracted {len(preds)} predictions ({wall_count} wall segments).")
             self.lbl_file_details.configure(text=f"Detected {wall_count} walls, {len(preds)-wall_count} openings", text_color=COLOR_SUCCESS)
 
-            self.progress_bar.set(0.50)
+            self._animate_progress(0.50, 250)
             with open(JSON_OUTPUT_PATH, "w") as json_file:
                 json.dump(result, json_file, indent=4)
             self.log(f"Saved detection output to '{JSON_OUTPUT_PATH}'")
@@ -1099,7 +1412,7 @@ class TextureAutomatorApp(ctk.CTk):
                 json.dump(config_data, f, indent=4)
             self.log(f"Saved config -> Wall: {wall_h}cm, Color: {self.selected_wall_color}, Freq: {freq_scale:.2f}x, Amp: {amp_scale:.2f}x")
 
-            self.progress_bar.set(0.85)
+            self._animate_progress(0.85, 250)
 
             if not os.path.exists(RHINO_EXE_PATH):
                 raise FileNotFoundError(f"Rhino executable not found at: {RHINO_EXE_PATH}")
@@ -1108,8 +1421,11 @@ class TextureAutomatorApp(ctk.CTk):
             rhino_command = f'"{RHINO_EXE_PATH}" /nosplash /runscript="-_RunPythonScript ""{RHINO_SCRIPT_PATH}"""'
             subprocess.Popen(rhino_command)
 
-            self.progress_bar.set(1.0)
-            self.lbl_status_dot.configure(text="● Ready", text_color=COLOR_SUCCESS)
+            self._animate_progress(1.0, 300)
+            self._stop_progress_pulse()
+            self._stop_status_dot_pulse()
+            self._flash_status_dot(COLOR_SUCCESS, "● Ready", flash_color="#FFFFFF", flashes=2)
+            self._show_generation_success_overlay()
             self.lbl_pipeline_status.configure(text=f"Pipeline: 3D CAD Model & '{self.selected_texture_key}' Launched in Rhino!", text_color=COLOR_SUCCESS)
             self.log("Pipeline execution finished successfully!")
 
@@ -1118,8 +1434,10 @@ class TextureAutomatorApp(ctk.CTk):
             messagebox.showinfo("Rhino Launch Success", f"3D Floorplan & '{title}' Texture launched successfully in Rhino!")
 
         except Exception as e:
-            self.progress_bar.set(0)
-            self.lbl_status_dot.configure(text="● Error", text_color="#EF4444")
+            self._animate_progress(0, 200)
+            self._stop_progress_pulse()
+            self._stop_status_dot_pulse()
+            self._flash_status_dot("#EF4444", "● Error", flash_color="#FFAAAA", flashes=2)
             self.lbl_pipeline_status.configure(text=f"Pipeline Error: {e}", text_color="#EF4444")
             self.log(f"ERROR: {e}")
             messagebox.showerror("Execution Error", f"Generation Error:\n{e}")
