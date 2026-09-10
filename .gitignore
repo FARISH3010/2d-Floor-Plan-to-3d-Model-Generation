@@ -1,0 +1,13 @@
+# Environment variables
+.env
+
+# Python Cache
+__pycache__/
+*.pyc
+
+# Generated runtime outputs
+output.json
+texture_config.json
+
+# Virtual Environment
+venv/
