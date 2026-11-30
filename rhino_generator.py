@@ -4,11 +4,40 @@ import os
 import json
 
 # Ensure script directory is in sys.path so Rhino can find apply_texture module
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if SCRIPT_DIR not in sys.path:
+try:
+    SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+except Exception:
+    SCRIPT_DIR = os.getcwd()
+
+if SCRIPT_DIR and SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import rhinoscriptsyntax as rs
+
+def resolve_file_path(filename):
+    if os.path.isabs(filename) and os.path.exists(filename):
+        return filename
+
+    candidates = []
+    if SCRIPT_DIR:
+        candidates.append(os.path.join(SCRIPT_DIR, filename))
+        candidates.append(os.path.join(os.path.dirname(SCRIPT_DIR), filename))
+        candidates.append(os.path.join(os.path.dirname(os.path.dirname(SCRIPT_DIR)), filename))
+
+    try:
+        if getattr(sys, "executable", None):
+            exe_dir = os.path.dirname(sys.executable)
+            candidates.append(os.path.join(exe_dir, filename))
+    except Exception:
+        pass
+
+    candidates.append(os.path.join(os.getcwd(), filename))
+    candidates.append(os.path.abspath(filename))
+
+    for p in candidates:
+        if p and os.path.exists(p):
+            return p
+    return candidates[0] if candidates else os.path.abspath(filename)
 
 # Default architectural heights (can be overridden by texture_config.json)
 DEFAULT_WALL_HEIGHT = 250.0
@@ -16,7 +45,7 @@ DEFAULT_DOOR_HEIGHT = 200.0
 DEFAULT_WINDOW_SILL_HEIGHT = 90.0
 DEFAULT_WINDOW_HEIGHT = 120.0
 
-TEXTURE_CONFIG_PATH = os.path.join(SCRIPT_DIR, "texture_config.json")
+TEXTURE_CONFIG_PATH = resolve_file_path("texture_config.json")
 
 def load_json(filepath):
     with open(filepath, 'r') as file:
@@ -196,12 +225,19 @@ def generate_3d_geometry(data):
         except Exception as tex_err:
             print("ERROR applying automated texture: %s" % tex_err)
 
-if __name__ == "__main__":
-    filepath = os.path.join(SCRIPT_DIR, "output.json") 
-    
+def run_generator():
+    filepath = resolve_file_path("output.json")
+    print("DEBUG: Resolved output.json path -> {}".format(filepath))
+
     if os.path.exists(filepath):
         json_data = load_json(filepath)
         generate_3d_geometry(json_data)
-        rs.ZoomExtents()
+        try:
+            rs.ZoomExtents()
+        except Exception as ze_err:
+            print("DEBUG: ZoomExtents error: {}".format(ze_err))
     else:
-        print("Error: output.json not found.")
+        print("Error: output.json not found at candidate paths.")
+
+# Execute runner unconditionally so Rhino runs it regardless of __name__ value
+run_generator()

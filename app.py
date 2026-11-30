@@ -10,24 +10,50 @@ from tkinter import filedialog, messagebox, colorchooser
 import customtkinter as ctk
 from PIL import Image
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:
-    pass
+
 
 import core_engine
 
+# ---------------------------------------------------------------------------
+# PyInstaller compatibility: resolve asset paths whether running as a script
+# or as a frozen .exe (sys._MEIPASS points to the temp extraction folder).
+# ---------------------------------------------------------------------------
+def _get_base_dir():
+    """Return the directory that contains bundled assets at runtime."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        # Running inside a PyInstaller bundle
+        return sys._MEIPASS
+    # Running as a plain Python script
+    return os.path.dirname(os.path.abspath(__file__))
+
+BASE_DIR = _get_base_dir()
+
+# Writable directory for runtime outputs (next to the .exe or script)
+if getattr(sys, "frozen", False):
+    OUTPUT_DIR = os.path.dirname(sys.executable)
+else:
+    OUTPUT_DIR = BASE_DIR
+
+# Load .env from base dir so the bundled .env is found when frozen
+try:
+    from dotenv import load_dotenv
+    _env_path = os.path.join(BASE_DIR, ".env")
+    if os.path.exists(_env_path):
+        load_dotenv(_env_path)
+    else:
+        load_dotenv()
+except ImportError:
+    pass
+
 # Configuration paths
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-JSON_OUTPUT_PATH = os.path.join(BASE_DIR, "output.json")
-TEXTURE_CONFIG_PATH = os.path.join(BASE_DIR, "texture_config.json")
-RHINO_SCRIPT_PATH = os.path.join(BASE_DIR, "rhino_generator.py")
+JSON_OUTPUT_PATH        = os.path.join(OUTPUT_DIR, "output.json")
+TEXTURE_CONFIG_PATH     = os.path.join(OUTPUT_DIR, "texture_config.json")
+RHINO_SCRIPT_PATH       = os.path.join(BASE_DIR,   "rhino_generator.py")
 APPLY_TEXTURE_SCRIPT_PATH = os.path.join(BASE_DIR, "apply_texture.py")
-TEXTURES_DIR = os.path.join(BASE_DIR, "textures")
-PBR_MAPS_DIR = os.path.join(BASE_DIR, "pbr_maps")
-PREVIEW_3D_PATH = os.path.join(BASE_DIR, "preview_3d.png")
-ROBOFLOW_API_KEY = os.getenv("ROBOFLOW_API_KEY", "")
+TEXTURES_DIR            = os.path.join(BASE_DIR,   "textures")
+PBR_MAPS_DIR            = os.path.join(OUTPUT_DIR, "pbr_maps")
+PREVIEW_3D_PATH         = os.path.join(OUTPUT_DIR, "preview_3d.png")
+ROBOFLOW_API_KEY        = os.getenv("ROBOFLOW_API_KEY", "")
 
 # Detect Rhino executable path
 RHINO_EXE_PATH = r"C:\Program Files\Rhino 8\System\Rhino.exe"
@@ -1379,8 +1405,14 @@ class TextureAutomatorApp(ctk.CTk):
             self.lbl_file_details.configure(text=f"Detected {wall_count} walls, {len(preds)-wall_count} openings", text_color=COLOR_SUCCESS)
 
             self._animate_progress(0.50, 250)
-            with open(JSON_OUTPUT_PATH, "w") as json_file:
-                json.dump(result, json_file, indent=4)
+            # Write output.json to all potential runtime candidate locations
+            target_json_paths = {JSON_OUTPUT_PATH, os.path.join(BASE_DIR, "output.json"), os.path.join(os.path.dirname(RHINO_SCRIPT_PATH), "output.json"), os.path.join(os.getcwd(), "output.json")}
+            for p in target_json_paths:
+                try:
+                    with open(p, "w") as json_file:
+                        json.dump(result, json_file, indent=4)
+                except Exception:
+                    pass
             self.log(f"Saved detection output to '{JSON_OUTPUT_PATH}'")
 
             self._render_3d_preview()
@@ -1408,8 +1440,14 @@ class TextureAutomatorApp(ctk.CTk):
                 "amplitude_scale": amp_scale,
                 "wall_color": list(self.selected_wall_color)
             }
-            with open(TEXTURE_CONFIG_PATH, "w") as f:
-                json.dump(config_data, f, indent=4)
+            # Write texture_config.json to all potential runtime candidate locations
+            target_cfg_paths = {TEXTURE_CONFIG_PATH, os.path.join(BASE_DIR, "texture_config.json"), os.path.join(os.path.dirname(RHINO_SCRIPT_PATH), "texture_config.json"), os.path.join(os.getcwd(), "texture_config.json")}
+            for p in target_cfg_paths:
+                try:
+                    with open(p, "w") as f:
+                        json.dump(config_data, f, indent=4)
+                except Exception:
+                    pass
             self.log(f"Saved config -> Wall: {wall_h}cm, Color: {self.selected_wall_color}, Freq: {freq_scale:.2f}x, Amp: {amp_scale:.2f}x")
 
             self._animate_progress(0.85, 250)
@@ -1418,7 +1456,8 @@ class TextureAutomatorApp(ctk.CTk):
                 raise FileNotFoundError(f"Rhino executable not found at: {RHINO_EXE_PATH}")
 
             self.log(f"Launching Rhino process: '{RHINO_EXE_PATH}'...")
-            rhino_command = f'"{RHINO_EXE_PATH}" /nosplash /runscript="-_RunPythonScript ""{RHINO_SCRIPT_PATH}"""'
+            clean_script_path = os.path.abspath(RHINO_SCRIPT_PATH).replace('\\', '/')
+            rhino_command = f'"{RHINO_EXE_PATH}" /nosplash /runscript="-_RunPythonScript ({clean_script_path})"'
             subprocess.Popen(rhino_command)
 
             self._animate_progress(1.0, 300)

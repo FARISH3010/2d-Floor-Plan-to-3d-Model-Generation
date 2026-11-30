@@ -18,15 +18,44 @@ import sys
 import math
 
 # Add script directory to sys.path for Rhino environment
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-if SCRIPT_DIR not in sys.path:
+try:
+    SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+except Exception:
+    SCRIPT_DIR = os.getcwd()
+
+if SCRIPT_DIR and SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 import rhinoscriptsyntax as rs
 import Rhino.Geometry as rg
 import scriptcontext as sc
 
-CONFIG_PATH = os.path.join(SCRIPT_DIR, "texture_config.json")
+def resolve_file_path(filename):
+    if os.path.isabs(filename) and os.path.exists(filename):
+        return filename
+
+    candidates = []
+    if SCRIPT_DIR:
+        candidates.append(os.path.join(SCRIPT_DIR, filename))
+        candidates.append(os.path.join(os.path.dirname(SCRIPT_DIR), filename))
+        candidates.append(os.path.join(os.path.dirname(os.path.dirname(SCRIPT_DIR)), filename))
+
+    try:
+        if getattr(sys, "executable", None):
+            exe_dir = os.path.dirname(sys.executable)
+            candidates.append(os.path.join(exe_dir, filename))
+    except Exception:
+        pass
+
+    candidates.append(os.path.join(os.getcwd(), filename))
+    candidates.append(os.path.abspath(filename))
+
+    for p in candidates:
+        if p and os.path.exists(p):
+            return p
+    return candidates[0] if candidates else os.path.abspath(filename)
+
+CONFIG_PATH = resolve_file_path("texture_config.json")
 
 
 # ---------------------------------------------------------------------------
